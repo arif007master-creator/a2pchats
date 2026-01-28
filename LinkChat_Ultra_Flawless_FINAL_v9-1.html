@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>LinkChat Ultra</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔒</text></svg>">
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<style>
+:root{--bg:#020617;--panel:#0b1220;--me:#2563eb;--other:#1f2937;--accent:#38bdf8}
+*{box-sizing:border-box}
+html,body{
+  height:100dvh;margin:0;font-family:system-ui;
+  background:radial-gradient(circle at top,#0b1220,#020617);
+  color:#fff;overscroll-behavior:none
+}
+/* Reserve more space for Tiiny.host mobile banner */
+#app{display:flex;flex-direction:column;height:calc(100dvh - 90px)}
+header{padding:14px 16px;background:linear-gradient(135deg,#020617,#1e293b);display:flex;justify-content:space-between}
+#room{font-size:11px;opacity:.7}
+#msgs{flex:1;overflow-y:auto;padding:16px}
+.msg{max-width:78%;margin:10px 0;padding:12px 14px;border-radius:18px}
+.me{margin-left:auto;background:linear-gradient(135deg,#2563eb,#60a5fa)}
+.other{background:#1f2937}
+.meta{font-size:10px;opacity:.7;margin-top:4px;text-align:right}
+.sys{text-align:center;font-size:12px;opacity:.6;margin:10px 0}
+img,video{max-width:100%;border-radius:12px;margin-top:6px}
+a{color:var(--accent)}
+#bar{display:flex;gap:8px;padding:12px;background:#020617}
+#bar input{
+  flex:1;border:none;border-radius:22px;
+  padding:12px;background:#111827;color:#fff;
+  font-size:16px;
+}
+#bar button{width:44px;height:44px;border-radius:50%;border:none;background:var(--me);color:#fff;font-size:18px}
+</style>
+</head>
+
+<body>
+<div id="app">
+<header>
+  <div><strong>🔒 LinkChat Ultra</strong><br><span id="room"></span></div>
+  <span id="net">offline</span>
+</header>
+
+<div id="msgs"></div>
+
+<form id="bar" onsubmit="send();return false;">
+  <input id="text" placeholder="Message…" autocomplete="off" autocapitalize="off">
+  <button type="submit">➤</button>
+</form>
+</div>
+
+<audio id="ping" src="https://actions.google.com/sounds/v1/cartoon/wood_plank_flicks.ogg"></audio>
+
+<script>
+/* Safe localStorage */
+let uid;
+try{
+  uid = localStorage.uid || (localStorage.uid = Math.random().toString(36).slice(2));
+}catch{
+  uid = Math.random().toString(36).slice(2);
+}
+
+/* DOM */
+const msgsEl=document.getElementById("msgs");
+const roomEl=document.getElementById("room");
+const netEl=document.getElementById("net");
+const textInput=document.getElementById("text");
+const ping=document.getElementById("ping");
+
+/* Firebase */
+firebase.initializeApp({
+  apiKey:"AIzaSyB-92RUPXgI2OWlXsSJT_HYgFk6Zz5uUPA",
+  databaseURL:"https://canvas-3baf6-default-rtdb.firebaseio.com"
+});
+const db=firebase.database();
+
+/* Room */
+let roomID=location.hash.slice(1);
+if(!roomID){roomID=Math.random().toString(36).slice(2);location.hash=roomID}
+roomEl.textContent="Room: "+roomID;
+
+const ref=db.ref("rooms/"+roomID);
+const msgsRef=ref.child("messages");
+const msgsQuery=msgsRef.limitToLast(50);
+const users=ref.child("users");
+
+/* Helpers */
+const time=ts=>new Date(ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+function escapeHtml(text){
+  return text.replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;"}[m]));
+}
+function parse(t){
+  t=escapeHtml(t);
+  return t.replace(/(https?:\/\/[^\s]+)/g,u=>{
+    if(/\.(jpg|png|gif|webp)(\?.*)?(#.*)?$/i.test(u))
+      return `<br><a href="${u}" target="_blank"><img src="${u}" onload="var m=document.getElementById('msgs');m.scrollTop=m.scrollHeight"></a>`;
+    if(/\.(mp4|webm)(\?.*)?(#.*)?$/i.test(u))
+      return `<br><a href="${u}" target="_blank">${u}</a><video controls src="${u}"></video>`;
+    return `<a href="${u}" target="_blank">${u}</a>`;
+  });
+}
+
+/* Presence */
+const sessID=Math.random().toString(36).slice(2);
+db.ref(".info/connected").on("value",s=>{
+  netEl.textContent=s.val()?"online":"offline";
+  netEl.style.color=s.val()?"#4ade80":"#ef4444";
+  if(s.val()){
+    const meRef=users.child(uid).child(sessID);
+    meRef.onDisconnect().remove();
+    meRef.set(true);
+    msgsRef.push({sys:true,who:uid,action:"joined",ts:firebase.database.ServerValue.TIMESTAMP});
+  }
+});
+
+users.on("child_removed",snap=>{
+  render({sys:true,who:snap.key,action:"left",ts:Date.now()},"sys-"+Date.now());
+});
+
+/* Messages */
+msgsQuery.on("child_added",snap=>{
+  const m=snap.val();
+  render(m,snap.key);
+  const isRecent=(Date.now()-m.ts)<60000;
+  if(m.uid&&m.uid!==uid&&!m.seen&&isRecent){
+    snap.ref.child("seen").set(true);
+    ping.play().catch(()=>{});
+  }
+});
+msgsQuery.on("child_changed",snap=>render(snap.val(),snap.key,true));
+
+function send(){
+  if(!textInput.value.trim())return;
+  msgsRef.push({uid,text:textInput.value,ts:firebase.database.ServerValue.TIMESTAMP,seen:false});
+  textInput.value="";
+}
+
+function render(m,id,update){
+  let el=document.getElementById(id);
+  if(!el){el=document.createElement("div");el.id=id;msgsEl.appendChild(el)}
+  const nearBottom=msgsEl.scrollHeight-msgsEl.scrollTop-msgsEl.clientHeight<150;
+
+  if(m.sys){
+    const whoLabel=m.who===uid?"You":"User";
+    el.className="sys";
+    el.textContent=`${whoLabel} ${m.action} • ${time(m.ts)}`;
+  }else if(m.text){
+    el.className="msg "+(m.uid===uid?"me":"other");
+    el.innerHTML=parse(m.text);
+    const meta=document.createElement("div");
+    meta.className="meta";
+    meta.textContent=time(m.ts)+(m.uid===uid?(m.seen?" • Seen":" • Sent"):"");
+    el.appendChild(meta);
+  }
+  if(!update||nearBottom||m.uid===uid)msgsEl.scrollTop=msgsEl.scrollHeight;
+}
+</script>
+</body>
+</html>
